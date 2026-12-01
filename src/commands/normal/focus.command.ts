@@ -114,7 +114,10 @@ export function createFocusCommand(
           const codeforcesInfo = gate
             ? `\nCodeforces tasks: ${gate.acceptedSinceLastBreak}/${gate.breakRequiredCount} task mới cho break; ${gate.focusOffAcceptedCount}/${gate.focusOffRequiredCount} task cho /focus off.`
             : "";
-          const breakInfo = `\nBreak còn lại hôm nay: ${remaining.breaksRemaining} lần / ${formatDuration(remaining.totalMsRemaining)}.${codeforcesInfo}`;
+          const lostInfo = status.lostFocus?.active
+            ? `\n🔒 Focus Lost Mode (chỉ điện thoại, không break): đang BẬT - còn ${formatDuration(status.lostFocus.remainingMs ?? 0)} (${status.lostFocus.deviceUdids.length} thiết bị).`
+            : "";
+          const breakInfo = `\nBreak còn lại hôm nay: ${remaining.breaksRemaining} lần / ${formatDuration(remaining.totalMsRemaining)}.${codeforcesInfo}${lostInfo}`;
           if (status.sleepUnlock.withinTimeRange && status.sleepUnlock.disabled) {
             return `🌙 Sleep Mode đã được TẮT cho phiên hôm nay.${breakInfo}`;
           }
@@ -307,9 +310,42 @@ export function createFocusCommand(
             : websites.map((w) => `- ${w}`).join("\n");
         }
 
+        case "lost": {
+          const arg = rest[0];
+          if (!arg) {
+            throw new ValidationError("Cú pháp: /focus lost <duration|status>, vd: /focus lost 30m");
+          }
+          if (arg === "status") {
+            const lost = focusService.status().lostFocus;
+            if (!lost?.active) {
+              return "🔓 Focus Lost Mode đang TẮT.";
+            }
+            const endsAtText = lost.endAt
+              ? ` (mở khóa lúc ${new Date(lost.endAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" })})`
+              : "";
+            return `🔒 Focus Lost Mode đang BẬT trên ${lost.deviceUdids.length} điện thoại - còn ${formatDuration(lost.remainingMs ?? 0)}${endsAtText}. Không có break.`;
+          }
+          if (arg === "off" || arg === "cancel" || arg === "break") {
+            throw new ValidationError(
+              "🔒 Focus Lost Mode không có break và không thể tắt sớm — chỉ tự mở khóa khi đã xong session."
+            );
+          }
+          const ms = parseDurationToMs(arg);
+          const { endAt, deviceNames } = await focusService.enableLostFocus(ms);
+          const endsAtText = new Date(endAt).toLocaleTimeString("vi-VN", {
+            hour: "2-digit",
+            minute: "2-digit",
+          });
+          return (
+            `🔒 Focus Lost Mode đã BẬT trong ${formatDuration(ms)} (mở khóa lúc ${endsAtText}).\n` +
+            `📱 Điện thoại: ${deviceNames.join(", ")}\n` +
+            `⛔ Không có break — chỉ tự mở khóa khi hết session.`
+          );
+        }
+
         default: {
           // không match subcommand nào -> thử parse như duration, vd "/focus 90m"
-          if (!sub) throw new ValidationError("Cú pháp: /focus on|off|status|redo|remaining|extend <d>|cancel|break [d]|schedule|blockadd|blocklist|blwadd|blwlist ...");
+          if (!sub) throw new ValidationError("Cú pháp: /focus on|off|status|lost <d>|redo|remaining|extend <d>|cancel|break [d]|schedule|blockadd|blocklist|blwadd|blwlist ...");
           const ms = parseDurationToMs(sub);
           await focusService.enable(ms);
           return `🎯 Focus mode đã BẬT trong ${formatDuration(ms)}.`;

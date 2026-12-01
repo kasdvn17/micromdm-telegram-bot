@@ -63,6 +63,15 @@ function formatEvent(event: AppEvent): string {
       );
     case "focus.schedule.skipped":
       return `⏭️ Đã skip schedule [${event.scheduleId.slice(0, 8)}] cho hôm nay.`;
+    case "focus.lost.enabled": {
+      const endsAtText = new Date(event.endAt).toLocaleTimeString("vi-VN", {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      return `🔒 Focus Lost Mode: Đã khóa ${event.deviceCount} điện thoại trong ${Math.round(event.durationMs / 60000)} phút (mở khóa lúc ${endsAtText}). Không có break.`;
+    }
+    case "focus.lost.disabled":
+      return `🔓 Focus Lost Mode: Đã hết session, mở khóa ${event.deviceCount} điện thoại.`;
     case "safe.enabled":
       return `🛡️ Safe mode: BẬT (vô thời hạn)`;
     case "safe.disabled":

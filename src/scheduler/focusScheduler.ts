@@ -1,12 +1,13 @@
 import { randomUUID } from "crypto";
 import { readJsonState, writeJsonState } from "./store";
-import { FocusSchedule, SchedulerState, SleepUnlockStatus } from "../types/scheduler.types";
+import { FocusSchedule, LostFocusSession, SchedulerState, SleepUnlockStatus } from "../types/scheduler.types";
 import { getLogger } from "../utils/logger";
 
 type ExpireCallback = () => Promise<void>;
 type RecurringTriggerCallback = (action: "start" | "end") => Promise<void>;
 type BreakExpireCallback = () => Promise<void>;
 type SleepTriggerCallback = (action: "start" | "end") => Promise<void>;
+type LostFocusExpireCallback = (deviceUdids: string[]) => Promise<void>;
 
 function todayDateStr(now: Date): string {
   // QUAN TRỌNG: phải dùng local date (khớp với hhmmOf() dùng getHours/getMinutes local),
@@ -64,6 +65,8 @@ export class FocusScheduler {
   static readonly WEEKEND_SLEEP_BREAK_MS = 60 * 60 * 1000;
 
   private tickHandle: NodeJS.Timeout | null = null;
+  private lostFocusTimer: NodeJS.Timeout | null = null;
+  private lostFocusExpiring = false;
   private readonly firedRecurringToday = new Set<string>(); // key: `${scheduleId}:${dateStr}:${start|end}`
   private readonly firedSleepToday = new Set<string>(); // key: `${dateStr}:${start|end}`
 
@@ -72,7 +75,8 @@ export class FocusScheduler {
     private readonly onDurationExpire: ExpireCallback,
     private readonly onRecurringTrigger: RecurringTriggerCallback,
     private readonly onBreakExpire: BreakExpireCallback,
-    private readonly onSleepTrigger: SleepTriggerCallback
+    private readonly onSleepTrigger: SleepTriggerCallback,
+    private readonly onLostFocusExpire?: LostFocusExpireCallback
   ) {}
 
   start(tickIntervalMs = 60_000): void {
@@ -85,6 +89,10 @@ export class FocusScheduler {
 
   stop(): void {
     if (this.tickHandle) clearInterval(this.tickHandle);
+    if (this.lostFocusTimer) {
+      clearTimeout(this.lostFocusTimer);
+      this.lostFocusTimer = null;
+    }
   }
 
   scheduleDuration(ms: number): FocusSchedule {
@@ -419,6 +427,95 @@ export class FocusScheduler {
     return target;
   }
 
+  /**
+   * Bắt đầu phiên Focus Lost Mode (chỉ điện thoại, không có break, chỉ mở khóa khi hết session).
+   */
+  startLostFocus(ms: number, deviceUdids: string[], now: Date = new Date()): LostFocusSession {
+    const state = this.readState();
+    const session: LostFocusSession = {
+      startedAt: now.toISOString(),
+      endAt: new Date(now.getTime() + ms).toISOString(),
+      deviceUdids: [...new Set(deviceUdids)],
+    };
+    state.lostFocus = session;
+    this.writeState(state);
+    this.scheduleLostFocusTimer(session.endAt);
+    return session;
+  }
+
+  getLostFocusStatus(now: Date = new Date()): {
+    active: boolean;
+    remainingMs: number | null;
+    endAt?: string;
+    startedAt?: string;
+    deviceUdids: string[];
+  } {
+    const lost = this.readState().lostFocus;
+    if (!lost) {
+      return { active: false, remainingMs: null, deviceUdids: [] };
+    }
+    const endAtMs = new Date(lost.endAt).getTime();
+    const remainingMs = endAtMs - now.getTime();
+    if (!Number.isFinite(endAtMs) || remainingMs <= 0) {
+      return { active: false, remainingMs: null, deviceUdids: lost.deviceUdids };
+    }
+    return {
+      active: true,
+      remainingMs,
+      endAt: lost.endAt,
+      startedAt: lost.startedAt,
+      deviceUdids: lost.deviceUdids,
+    };
+  }
+
+  async expireLostFocusIfDue(now: Date = new Date()): Promise<void> {
+    if (this.lostFocusExpiring) return;
+    const state = this.readState();
+    const lost = state.lostFocus;
+    if (!lost) return;
+    const endAtMs = new Date(lost.endAt).getTime();
+    if (Number.isFinite(endAtMs) && endAtMs > now.getTime()) return;
+
+    this.lostFocusExpiring = true;
+    try {
+      if (this.lostFocusTimer) {
+        clearTimeout(this.lostFocusTimer);
+        this.lostFocusTimer = null;
+      }
+      const udids = [...lost.deviceUdids];
+      delete state.lostFocus;
+      this.writeState(state);
+      getLogger().info("[focusScheduler] Focus Lost Mode session hết hạn, đang mở khóa", {
+        deviceUdids: udids,
+      });
+      if (this.onLostFocusExpire) {
+        await this.onLostFocusExpire(udids);
+      }
+    } catch (err) {
+      getLogger().error("[focusScheduler] onLostFocusExpire lỗi", {
+        error: (err as Error).message,
+      });
+    } finally {
+      this.lostFocusExpiring = false;
+    }
+  }
+
+  private scheduleLostFocusTimer(endAtIso: string): void {
+    if (this.lostFocusTimer) {
+      clearTimeout(this.lostFocusTimer);
+      this.lostFocusTimer = null;
+    }
+    const delayMs = new Date(endAtIso).getTime() - Date.now();
+    if (!Number.isFinite(delayMs)) return;
+    // setTimeout max 32-bit signed int (~24.8 ngày); nếu dài hơn thì tick() sẽ lo khi gần tới
+    const MAX_TIMEOUT_MS = 2_147_483_647;
+    if (delayMs > MAX_TIMEOUT_MS) return;
+    this.lostFocusTimer = setTimeout(() => {
+      void this.expireLostFocusIfDue();
+    }, Math.max(0, delayMs));
+    this.lostFocusTimer.unref?.();
+  }
+
   private setRecurringEnabled(scheduleId: string, enabled: boolean): void {
     const state = this.readState();
     const schedule = state.schedules.find((s) => s.id === scheduleId && s.type === "recurring");
@@ -431,6 +528,9 @@ export class FocusScheduler {
   private async tick(): Promise<void> {
     const state = this.readState();
     const now = new Date();
+
+    // 0. Xử lý Focus Lost Mode hết hạn
+    await this.expireLostFocusIfDue(now);
 
     // 1. Xử lý duration-based hết hạn
     const stillValid: FocusSchedule[] = [];
@@ -635,6 +735,15 @@ export class FocusScheduler {
           error: (err as Error).message,
         });
       }
+    }
+
+    // Khôi phục timer cho Focus Lost Mode nếu vẫn còn hạn
+    const lostStatus = this.getLostFocusStatus(now);
+    if (lostStatus.active && lostStatus.endAt) {
+      getLogger().info("[focusScheduler] Reconcile lúc khởi động: khôi phục timer Focus Lost Mode", {
+        endAt: lostStatus.endAt,
+      });
+      this.scheduleLostFocusTimer(lostStatus.endAt);
     }
 
     // Sau khi đồng bộ xong, vẫn chạy tick() bình thường để xử lý duration

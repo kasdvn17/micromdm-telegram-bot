@@ -14,6 +14,8 @@ Quy ước: lệnh Emergency/Two-Factor đặt password ngay sau tên lệnh:
 /focus on|off|status|remaining|extend <d>|cancel
 /focus debug — xem nguồn nào đang giữ profile Focus
 /focus <duration> — bật Focus theo thời lượng, vd /focus 90m
+/focus lost <duration> — đưa điện thoại vào Lost Mode trong thời lượng, không có break, chỉ mở khóa khi xong session
+/focus lost status — kiểm tra trạng thái Focus Lost Mode
 /focus break [d] — cần 1 task AC; trong Sleep được 1 lần × 1 giờ (hoặc /focus off 1h)
 /focus redo — làm mới trạng thái và redo gỡ profile nếu gặp lỗi trong phiên Sleep break 60p (giữ nguyên thời gian cũ)
 /redo — alias của /focus redo

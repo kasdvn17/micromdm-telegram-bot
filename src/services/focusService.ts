@@ -20,6 +20,14 @@ export interface FocusDisableResult {
   focusStillActive: boolean;
 }
 
+export interface LostFocusStatus {
+  active: boolean;
+  remainingMs: number | null;
+  endAt?: string;
+  startedAt?: string;
+  deviceUdids: string[];
+}
+
 export interface FocusStatus {
   active: boolean;
   remainingMs: number | null;
@@ -30,6 +38,7 @@ export interface FocusStatus {
   onBreak: boolean;
   breakRemainingMs: number | null;
   sleepUnlock: SleepUnlockStatus;
+  lostFocus?: LostFocusStatus;
 }
 
 export interface FocusOwnershipDebug {
@@ -100,6 +109,10 @@ export interface FocusServiceApi {
    */
   isFocusActiveNow(): boolean;
   debugOwnership(): FocusOwnershipDebug;
+  /** Đưa điện thoại (chỉ điện thoại, không macOS) vào Lost Mode trong durationMs, không có break, chỉ mở khóa khi hết session. */
+  enableLostFocus(durationMs: number): Promise<{ endAt: string; deviceNames: string[] }>;
+  /** Nội bộ: gọi bởi FocusScheduler khi phiên Focus Lost Mode hết hạn. */
+  lostFocusDeactivate(deviceUdids: string[]): Promise<void>;
 }
 
 export function createFocusService(
@@ -125,6 +138,8 @@ export function createFocusService(
   const getDeviceCmd = (udid: string): {
     installProfile(payload: string, expectedIdentifier?: string): Promise<unknown>;
     removeProfile(identifier: string): Promise<unknown>;
+    enableLostMode?(phone: string, message?: string): Promise<unknown>;
+    disableLostMode?(): Promise<unknown>;
   } => {
     if (typeof deviceCommands.forDevice === "function") {
       return deviceCommands.forDevice(udid);
@@ -371,6 +386,7 @@ export function createFocusService(
       const onBreak = scheduler.isOnBreak();
       const breakRemainingMs = scheduler.breakRemainingMs();
       const sleepUnlock = scheduler.getSleepUnlockStatus();
+      const lostFocus = scheduler.getLostFocusStatus();
       if (active) {
         return {
           active: !sleepUnlock.breakActive,
@@ -380,6 +396,7 @@ export function createFocusService(
           onBreak,
           breakRemainingMs,
           sleepUnlock,
+          lostFocus,
         };
       }
       return {
@@ -390,6 +407,7 @@ export function createFocusService(
         onBreak,
         breakRemainingMs,
         sleepUnlock,
+        lostFocus,
       };
     },
 
@@ -410,6 +428,12 @@ export function createFocusService(
     },
 
     async breakFocus(ms: number): Promise<void> {
+      const lostStatus = scheduler.getLostFocusStatus();
+      if (lostStatus.active) {
+        throw new ValidationError(
+          `🔒 Focus Lost Mode đang chạy (còn ${formatDuration(lostStatus.remainingMs ?? 0)}). Chế độ này không có break, chỉ mở khóa khi đã xong session.`
+        );
+      }
       if (scheduler.isWithinSleepTimeRange()) {
         const sleep = scheduler.getSleepUnlockStatus();
         if (sleep.disabled) {
@@ -650,6 +674,106 @@ export function createFocusService(
       bus.publish({ type: "focus.sleep.disabled" });
     },
     isFocusActiveNow,
+
+    async enableLostFocus(durationMs: number): Promise<{ endAt: string; deviceNames: string[] }> {
+      if (!Number.isFinite(durationMs) || durationMs <= 0) {
+        throw new ValidationError("Thời lượng Focus Lost Mode phải lớn hơn 0.");
+      }
+      const existing = scheduler.getLostFocusStatus();
+      if (existing.active) {
+        throw new ValidationError(
+          `🔒 Focus Lost Mode đang chạy (còn ${formatDuration(existing.remainingMs ?? 0)}). Chỉ mở khóa khi đã xong session.`
+        );
+      }
+
+      const lapsSerial = lapsService?.getStatus().serialNumber;
+      const allDevices = deviceManager ? deviceManager.listDevices() : [];
+      const candidateDevices =
+        allDevices.length > 0
+          ? allDevices
+          : [{ udid: deviceCommands.deviceUUID || "default", name: "Default" }];
+      const phoneDevices = candidateDevices.filter(
+        (dev) => !isMacDevice(dev, lapsSerial, macDeviceUUID)
+      );
+      if (phoneDevices.length === 0) {
+        throw new ValidationError("Không tìm thấy thiết bị điện thoại nào để bật Lost Mode.");
+      }
+
+      const endAt = new Date(Date.now() + durationMs);
+      const endTimeText = endAt.toLocaleTimeString("vi-VN", {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      const lockMessage = `Focus Mode: Đang khóa đến ${endTimeText} (không có break).`;
+
+      const lockedUdids: string[] = [];
+      const lockedNames: string[] = [];
+      let lastError: Error | null = null;
+
+      for (const dev of phoneDevices) {
+        const cmd = getDeviceCmd(dev.udid);
+        if (typeof cmd.enableLostMode !== "function") continue;
+        try {
+          getLogger().info("[focusService] Đang đưa điện thoại vào Lost Mode (Focus)", {
+            udid: dev.udid,
+            name: dev.name,
+            durationMs,
+          });
+          await cmd.enableLostMode("", lockMessage);
+          lockedUdids.push(dev.udid);
+          lockedNames.push(dev.name || dev.udid);
+        } catch (err) {
+          lastError = err as Error;
+          getLogger().warn("[focusService] Không thể bật Lost Mode trên điện thoại", {
+            udid: dev.udid,
+            name: dev.name,
+            error: (err as Error).message,
+          });
+        }
+      }
+
+      if (lockedUdids.length === 0) {
+        throw lastError ?? new ValidationError("Không thể gửi lệnh Lost Mode xuống điện thoại nào.");
+      }
+
+      const session = scheduler.startLostFocus(durationMs, lockedUdids);
+      bus.publish({
+        type: "focus.lost.enabled",
+        durationMs,
+        endAt: session.endAt,
+        deviceCount: lockedUdids.length,
+      });
+
+      return { endAt: session.endAt, deviceNames: lockedNames };
+    },
+
+    async lostFocusDeactivate(deviceUdids: string[]): Promise<void> {
+      const uniqueUdids = [...new Set(deviceUdids.filter(Boolean))];
+      for (const udid of uniqueUdids) {
+        const cmd = getDeviceCmd(udid);
+        if (typeof cmd.disableLostMode !== "function") continue;
+        try {
+          getLogger().info("[focusService] Hết phiên Focus Lost Mode - đang mở khóa điện thoại", {
+            udid,
+          });
+          await cmd.disableLostMode();
+        } catch (err) {
+          getLogger().error("[focusService] Không thể tắt Lost Mode khi hết phiên Focus", {
+            udid,
+            error: (err as Error).message,
+          });
+          bus.publish({
+            type: "error",
+            source: "focusService.lostFocusDeactivate",
+            message: `Không thể mở khóa Lost Mode cho ${udid}: ${(err as Error).message}`,
+          });
+        }
+      }
+      bus.publish({
+        type: "focus.lost.disabled",
+        deviceCount: uniqueUdids.length,
+      });
+    },
   };
 
   // Khởi tạo focusState ban đầu cho LAPS Agent nếu có

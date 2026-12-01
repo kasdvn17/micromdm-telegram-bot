@@ -193,6 +193,9 @@ async function main(): Promise<void> {
           await focusServiceRef.sleepDeactivate();
         }
       }
+    },
+    async (deviceUdids: string[]) => {
+      if (focusServiceRef) await focusServiceRef.lostFocusDeactivate(deviceUdids);
     }
   );
 

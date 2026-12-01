@@ -18,8 +18,16 @@ export interface FocusSchedule {
   enabled: boolean;
 }
 
+export interface LostFocusSession {
+  startedAt: string;
+  endAt: string;
+  deviceUdids: string[];
+}
+
 export interface SchedulerState {
   schedules: FocusSchedule[];
+  /** Phiên Focus Lost Mode (chỉ điện thoại, không break, chỉ mở khóa khi hết session). */
+  lostFocus?: LostFocusSession;
   /** Lần /focus off gần nhất theo ngày local. Sleep Mode của cùng ngày này
    *  được phép tắt lại mà không phải hoàn thành thêm 3 task sau 22:00. */
   lastFocusOff?: {

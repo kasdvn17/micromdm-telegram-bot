@@ -41,6 +41,8 @@ export type AppEvent =
       breakMsRemainingToday: number;
     }
   | { type: "focus.schedule.skipped"; scheduleId: string }
+  | { type: "focus.lost.enabled"; durationMs: number; endAt: string; deviceCount: number }
+  | { type: "focus.lost.disabled"; deviceCount: number }
   | { type: "safe.enabled" }
   | { type: "safe.disabled" }
   | { type: "marklost.enabled" }
