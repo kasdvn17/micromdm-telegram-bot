@@ -331,3 +331,116 @@ test("sleep break 60p error recovery: redoBreak refreshes state and re-removes p
     }
   );
 });
+
+test("focus schedule skip error recovery: redoBreak re-removes profile on both devices", async () => {
+  const tmpDir = createTempDir();
+  const restrictedAppsPath = path.join(tmpDir, "restricted-apps.json");
+  const focusWebsitesPath = path.join(tmpDir, "focus-websites.json");
+  const schedulePath = path.join(tmpDir, "schedule.json");
+  const devicesPath = path.join(tmpDir, "devices.json");
+
+  fs.writeFileSync(restrictedAppsPath, JSON.stringify({ bundleIds: [] }));
+  fs.writeFileSync(focusWebsitesPath, JSON.stringify({ websites: ["game.com"] }));
+  fs.writeFileSync(schedulePath, JSON.stringify({ schedules: [] }));
+
+  const dm = createDeviceManagerService(devicesPath, "UDID-IPHONE");
+  dm.registerOrUpdate("UDID-MACBOOK", { name: "MacBook", model: "MacBookAir10,1" });
+
+  const removedProfiles: Record<string, string[]> = {};
+  let shouldFailRemove = false;
+
+  const fakeDeviceCommands = {
+    get deviceUUID() {
+      return dm.getActiveTargetUDID();
+    },
+    forDevice(udid: string) {
+      return {
+        installProfile: async () => ({ commandUUID: "cmd", requestType: "InstallProfile" as const, status: "Acknowledged" as const }),
+        removeProfile: async (identifier: string) => {
+          if (shouldFailRemove) {
+            throw new Error("Mạng chập chờn / MicroMDM timeout khi gửi gỡ profile!");
+          }
+          if (!removedProfiles[udid]) removedProfiles[udid] = [];
+          removedProfiles[udid].push(identifier);
+          return { commandUUID: "cmd", requestType: "RemoveProfile" as const, status: "Acknowledged" as const };
+        },
+      } as unknown as DeviceCommands;
+    },
+  } as unknown as DeviceCommands;
+
+  const scheduler = new FocusScheduler(
+    schedulePath,
+    async () => {},
+    async () => {},
+    async () => {},
+    async () => {}
+  );
+  scheduler.isWithinSleepWindow = () => false;
+  scheduler.isWithinSleepTimeRange = () => false;
+
+  const safeMode = { isActive: () => false } as unknown as SafeModeServiceApi;
+  const bus = new EventBus();
+
+  let lapsFocusActive = true;
+  const fakeLapsService = {
+    getStatus: () => ({ serialNumber: "C02TEST" }),
+    setFocusState: (active: boolean) => {
+      lapsFocusActive = active;
+    },
+  } as unknown as LapsServiceApi;
+
+  const focusService = createFocusService(
+    fakeDeviceCommands,
+    scheduler,
+    restrictedAppsPath,
+    focusWebsitesPath,
+    safeMode,
+    bus,
+    dm,
+    fakeLapsService
+  );
+
+  // 1. Tạo schedule recurring và skip cho hôm nay (mô phỏng trường hợp removeProfile lỗi lúc skip)
+  const sched = scheduler.addRecurring([0, 1, 2, 3, 4, 5, 6], "00:00", "23:59");
+  shouldFailRemove = true;
+  const skipped = scheduler.skipToday(sched.id, new Date());
+  assert.ok(skipped);
+  assert.equal(removedProfiles["UDID-IPHONE"]?.length ?? 0, 0);
+
+  // 2. Mạng ổn định trở lại -> gọi redoBreak() + /focus redo + /redo
+  shouldFailRemove = false;
+  const redoResult = await focusService.redoBreak();
+  assert.equal(redoResult.breakType, "schedule-skip");
+  assert.equal(redoResult.scheduleId, sched.id);
+  assert.ok(removedProfiles["UDID-IPHONE"]?.includes(FOCUS_PROFILE_IDENTIFIER));
+  assert.ok(removedProfiles["UDID-MACBOOK"]?.includes(FOCUS_PROFILE_IDENTIFIER));
+  assert.equal(lapsFocusActive, false);
+
+  const focusCmd = createFocusCommand(focusService);
+  const redoCmd = createRedoCommand(focusService).find((c) => c.name === "redo")!;
+  const dummyCtx = {
+    message: { telegramId: 123456 },
+    effectiveArgs: ["redo"],
+  } as unknown as CommandContext;
+
+  const focusRedoReply = await focusCmd.handler(dummyCtx);
+  const focusRedoText = typeof focusRedoReply === "string" ? focusRedoReply : focusRedoReply.text;
+  assert.ok(focusRedoText.includes("đã được skip"));
+
+  const standaloneRedoReply = await redoCmd.handler(dummyCtx);
+  const standaloneRedoText = typeof standaloneRedoReply === "string" ? standaloneRedoReply : standaloneRedoReply.text;
+  assert.ok(standaloneRedoText.includes("đã được skip"));
+
+  // 3. Nếu Focus vẫn đang bật vì lý do khác (vd: Sleep Mode) -> redoBreak không được gỡ profile
+  scheduler.isWithinSleepWindow = () => true;
+  await assert.rejects(
+    async () => {
+      await focusService.redoBreak();
+    },
+    (err: unknown) => {
+      assert(err instanceof ValidationError);
+      assert.ok(err.message.includes("đang bật vì lý do khác"));
+      return true;
+    }
+  );
+});

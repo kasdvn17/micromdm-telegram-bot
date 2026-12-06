@@ -60,11 +60,12 @@ export interface FocusServiceApi {
   cancel(): Promise<void>;
   /** /focus break <time> - tạm ngưng Focus trong lúc đang ở khung giờ recurring active */
   breakFocus(ms: number): Promise<void>;
-  /** /focus redo (hoặc /redo) - làm mới trạng thái và gửi lại lệnh gỡ profile trong phiên break (giữ nguyên thời gian) */
+  /** /focus redo (hoặc /redo) - làm mới trạng thái và gửi lại lệnh gỡ profile trong phiên break hoặc schedule skip (giữ nguyên thời gian) */
   redoBreak(): Promise<{
-    breakType: "sleep" | "regular";
+    breakType: "sleep" | "regular" | "schedule-skip";
     remainingMs: number;
     breakUntil?: string;
+    scheduleId?: string;
   }>;
   /** Số lần / tổng thời gian break CÒN LẠI trong hôm nay (sau giới hạn 4 lần / 1 giờ) */
   breakUsageRemainingToday(): { breaksRemaining: number; totalMsRemaining: number };
@@ -500,20 +501,16 @@ export function createFocusService(
     },
 
     async redoBreak(): Promise<{
-      breakType: "sleep" | "regular";
+      breakType: "sleep" | "regular" | "schedule-skip";
       remainingMs: number;
       breakUntil?: string;
+      scheduleId?: string;
     }> {
       const currentStatus = serviceApi.status();
       const inSleepBreak =
         currentStatus.sleepUnlock.breakActive && currentStatus.sleepUnlock.breakRemainingMs > 0;
       const inRegularBreak = currentStatus.onBreak && (currentStatus.breakRemainingMs ?? 0) > 0;
-
-      if (!inSleepBreak && !inRegularBreak) {
-        throw new ValidationError(
-          "Hiện không có phiên Sleep break (hoặc break) nào đang chạy để refresh/redo."
-        );
-      }
+      const skippedSchedule = scheduler.skippedScheduleToday();
 
       if (inSleepBreak) {
         // Redo gỡ profile trong phiên sleep break, giữ nguyên breakUntil cũ
@@ -529,12 +526,32 @@ export function createFocusService(
         };
       }
 
-      // Regular break
-      await removeFocusProfile("break-redo");
-      return {
-        breakType: "regular",
-        remainingMs: currentStatus.breakRemainingMs ?? 0,
-      };
+      if (inRegularBreak) {
+        // Regular break
+        await removeFocusProfile("break-redo");
+        return {
+          breakType: "regular",
+          remainingMs: currentStatus.breakRemainingMs ?? 0,
+        };
+      }
+
+      if (skippedSchedule) {
+        if (isFocusActiveNow()) {
+          throw new ValidationError(
+            "Schedule hôm nay đã được skip, nhưng Focus vẫn đang bật vì lý do khác (Sleep Mode / manual / duration / schedule khác) nên không thể gỡ profile."
+          );
+        }
+        await removeFocusProfile("schedule-skip-redo");
+        return {
+          breakType: "schedule-skip",
+          remainingMs: 0,
+          scheduleId: skippedSchedule.id,
+        };
+      }
+
+      throw new ValidationError(
+        "Hiện không có phiên Sleep break, break hoặc schedule skip nào đang chạy để refresh/redo."
+      );
     },
 
     breakUsageRemainingToday(): { breaksRemaining: number; totalMsRemaining: number } {

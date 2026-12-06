@@ -428,6 +428,19 @@ export class FocusScheduler {
   }
 
   /**
+   * Trả về recurring schedule đã được skip HÔM NAY (`/focus schedule skip`),
+   * hoặc null nếu không có schedule nào được skip hôm nay.
+   */
+  skippedScheduleToday(now: Date = new Date()): FocusSchedule | null {
+    const dateStr = todayDateStr(now);
+    return (
+      this.readState().schedules.find(
+        (s) => s.type === "recurring" && s.enabled && s.recurring?.skippedDate === dateStr
+      ) ?? null
+    );
+  }
+
+  /**
    * Bắt đầu phiên Focus Lost Mode (chỉ điện thoại, không có break, chỉ mở khóa khi hết session).
    */
   startLostFocus(ms: number, deviceUdids: string[], now: Date = new Date()): LostFocusSession {
