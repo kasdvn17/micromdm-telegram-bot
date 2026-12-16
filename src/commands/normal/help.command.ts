@@ -78,6 +78,7 @@ Quy ước: lệnh Emergency/Two-Factor đặt password ngay sau tên lệnh:
 /blacklist list
 /blacklist blwadd <website>
 /blacklist blwlist
+/aiblock list|add <website>|sync — quản lý profile luôn chặn web AI trên mọi thiết bị
 /search <bundleId1> [bundleId2]...
 
 /ping — kiểm tra bot

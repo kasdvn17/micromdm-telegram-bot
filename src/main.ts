@@ -12,6 +12,7 @@ import { createSafeModeService } from "./services/safeModeService";
 import { createFocusService } from "./services/focusService";
 import { createMarkLostService } from "./services/markLostService";
 import { createBlacklistService } from "./services/blacklistService";
+import { createAiBlockService } from "./services/aiBlockService";
 import { createDeviceInfoService } from "./services/deviceInfoService";
 import { createActivationLockService } from "./services/activationLockService";
 import { createDefaultProfileService } from "./services/defaultProfileService";
@@ -46,6 +47,7 @@ import {
   createAuthTestCommand,
 } from "./commands/normal/system.command";
 import { createBlacklistCommand } from "./commands/normal/blacklist.command";
+import { createAiBlockCommand } from "./commands/normal/aiblock.command";
 import { createSearchCommand } from "./commands/normal/search.command";
 import { createDeviceCommands } from "./commands/emergency/device.command";
 import { createUnlockCommand, createLostCommand } from "./commands/emergency/lostAndUnlock.command";
@@ -119,12 +121,22 @@ async function main(): Promise<void> {
     config.constants.deviceUUID,
     "./data/seen-devices.json"
   );
-  // Tự động đồng bộ danh sách thiết bị từ MicroMDM lúc khởi động
-  deviceManager.syncWithMicroMdm(microMdmClient).catch((err) => {
-    logger.warn("[main] Không thể đồng bộ danh sách thiết bị từ MicroMDM khi khởi động", {
-      error: (err as Error).message,
+  let aiBlockServiceRef: import("./services/aiBlockService").AiBlockServiceApi | null = null;
+  // Tự động đồng bộ danh sách thiết bị từ MicroMDM lúc khởi động, sau đó đẩy profile chặn web AI
+  deviceManager
+    .syncWithMicroMdm(microMdmClient)
+    .catch((err) => {
+      logger.warn("[main] Không thể đồng bộ danh sách thiết bị từ MicroMDM khi khởi động", {
+        error: (err as Error).message,
+      });
+    })
+    .finally(() => {
+      aiBlockServiceRef?.syncAllDevices().catch((err) => {
+        logger.warn("[main] Không thể đồng bộ profile chặn web AI khi khởi động", {
+          error: (err as Error).message,
+        });
+      });
     });
-  });
   const deviceCommands = new DeviceCommands(
     microMdmClient,
     () => deviceManager.getActiveTargetUDID()
@@ -242,6 +254,16 @@ async function main(): Promise<void> {
     config.constants.macDeviceUUID
   );
 
+  const aiBlockService = createAiBlockService(
+    deviceCommands,
+    config.constants.aiWebsitesFilePath,
+    bus,
+    deviceManager,
+    lapsService,
+    config.constants.macDeviceUUID
+  );
+  aiBlockServiceRef = aiBlockService;
+
   const deviceInfoPoller = createDeviceInfoPoller(deviceCommands, deviceManager);
   const deviceInfoService = createDeviceInfoService(deviceCommands, deviceInfoPoller);
 
@@ -277,7 +299,8 @@ async function main(): Promise<void> {
     activationLockService,
     defaultProfileService,
     deviceManager,
-    lapsService
+    lapsService,
+    aiBlockService
   );
 
   // 8. Đăng ký toàn bộ command
@@ -304,6 +327,7 @@ async function main(): Promise<void> {
     createAuthTestCommand(emergencyAuthService),
     createSearchCommand(),
     createBlacklistCommand(blacklistService),
+    createAiBlockCommand(aiBlockService),
     ...createDeviceCommands(deviceCommands, deviceInfoService, deviceManager),
     createUnlockCommand(deviceCommands),
     createLostCommand(deviceCommands, bus, markLostService),

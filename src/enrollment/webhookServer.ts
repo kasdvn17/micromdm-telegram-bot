@@ -4,6 +4,7 @@ import { MicroMdmWebhookEvent } from "../types/micromdm.types";
 import { EventBus } from "../events/eventBus";
 import { ActivationLockServiceApi } from "../services/activationLockService";
 import { DefaultProfileServiceApi } from "../services/defaultProfileService";
+import { AiBlockServiceApi } from "../services/aiBlockService";
 import { isRepeatCheckin } from "./checkinDedup";
 import { DeviceManagerServiceApi } from "../services/deviceManagerService";
 import { LapsServiceApi } from "../services/lapsService";
@@ -68,7 +69,8 @@ export function startWebhookServer(
   activationLockService: ActivationLockServiceApi,
   defaultProfileService: DefaultProfileServiceApi,
   deviceManager?: DeviceManagerServiceApi,
-  lapsService?: LapsServiceApi
+  lapsService?: LapsServiceApi,
+  aiBlockService?: AiBlockServiceApi
 ): http.Server {
   const server = http.createServer((req, res) => {
     const requestPath = new URL(req.url ?? "/", "http://localhost").pathname;
@@ -147,7 +149,8 @@ export function startWebhookServer(
         bus,
         activationLockService,
         defaultProfileService,
-        deviceManager
+        deviceManager,
+        aiBlockService
       );
     });
   });
@@ -177,7 +180,8 @@ async function handleWebhookBody(
   bus: EventBus,
   activationLockService: ActivationLockServiceApi,
   defaultProfileService: DefaultProfileServiceApi,
-  deviceManager?: DeviceManagerServiceApi
+  deviceManager?: DeviceManagerServiceApi,
+  aiBlockService?: AiBlockServiceApi
 ): Promise<void> {
   let event: MicroMdmWebhookEvent;
   try {
@@ -209,6 +213,9 @@ async function handleWebhookBody(
       if (isNew) {
         await activationLockService.handleEnrollment(ci.udid);
         await defaultProfileService.installOnEnrollment(ci.udid);
+        if (aiBlockService) {
+          await aiBlockService.installOnDevice(ci.udid);
+        }
       }
 
       // isNew luôn coi là "có gì đó mới" (bỏ qua so sánh hash) - còn lại so

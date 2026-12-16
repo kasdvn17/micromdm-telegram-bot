@@ -65,6 +65,9 @@ export interface AppConstants {
   /** Đường dẫn file JSON chứa danh sách website bị chặn cho Blacklist (data/blacklist-websites.json) */
   blacklistWebsitesFilePath: string;
 
+  /** Đường dẫn file JSON chứa danh sách website AI luôn bị chặn trên mọi thiết bị (data/ai-websites.json) */
+  aiWebsitesFilePath: string;
+
   /**
    * Đường dẫn file .plist (mobileconfig XML) chứa profile MẶC ĐỊNH tự động
    * cài khi phát hiện enrollment mới. Lưu ra file thay vì hardcode trong code
@@ -164,6 +167,8 @@ export function loadConstants(env: NodeJS.ProcessEnv = process.env): AppConstant
       env.FOCUS_WEBSITES_FILE_PATH?.trim() || path.join(DATA_DIR, "focus-websites.json"),
     blacklistWebsitesFilePath:
       env.BLACKLIST_WEBSITES_FILE_PATH?.trim() || path.join(DATA_DIR, "blacklist-websites.json"),
+    aiWebsitesFilePath:
+      env.AI_WEBSITES_FILE_PATH?.trim() || path.join(DATA_DIR, "ai-websites.json"),
     defaultProfilePlistPath:
       env.DEFAULT_PROFILE_PLIST_PATH?.trim() || path.join(DATA_DIR, "default.plist"),
     checkinStateFilePath:
