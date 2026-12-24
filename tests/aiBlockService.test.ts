@@ -9,9 +9,18 @@ import {
   BOT_MANAGED_PROFILE_IDENTIFIERS,
   buildIosWebFilterProfile,
 } from "../src/profiles/profileBuilder";
-import { DEFAULT_AI_WEBSITES, loadAiWebsites, addAiWebsite } from "../src/profiles/aiWebsites";
+import {
+  DEFAULT_AI_BUNDLE_IDS,
+  DEFAULT_AI_WEBSITES,
+  loadAiWebsites,
+  addAiWebsite,
+  loadAiBundleIds,
+  addAiBundleId,
+  removeAiBundleId,
+} from "../src/profiles/aiWebsites";
 import { createDeviceManagerService } from "../src/services/deviceManagerService";
 import { createAiBlockService } from "../src/services/aiBlockService";
+import { createLapsService } from "../src/services/lapsService";
 import { createAiBlockCommand } from "../src/commands/normal/aiblock.command";
 import { DeviceCommands } from "../src/micromdm/deviceCommands";
 import { EventBus } from "../src/events/eventBus";
@@ -145,8 +154,98 @@ test("aiBlockService continues syncing other devices when one device is offline 
     effectiveArgs: ["add", "https://www.NewAiTool.io/chat"],
   } as unknown as CommandContext);
 
-  assert.ok(reply.includes("1/2 thành công"));
+  const replyText = typeof reply === "string" ? reply : reply.text;
+  assert.ok(replyText.includes("1/2 thành công"));
   assert.deepEqual(installed, ["UDID-ONLINE"]);
   const list = addAiWebsite(aiWebsitesPath, "newaitool.io");
   assert.ok(list.includes("newaitool.io"));
+});
+
+test("loadAiBundleIds backfills DEFAULT_AI_BUNDLE_IDS on existing websites-only JSON and supports add/remove", () => {
+  const tmpDir = createTempDir();
+  const aiWebsitesPath = path.join(tmpDir, "ai-websites.json");
+
+  fs.writeFileSync(aiWebsitesPath, JSON.stringify({ websites: ["chatgpt.com"] }));
+  const loaded = loadAiBundleIds(aiWebsitesPath);
+  assert.equal(loaded.length, DEFAULT_AI_BUNDLE_IDS.length);
+  assert.ok(loaded.includes("com.openai.chat"));
+  assert.ok(loaded.includes("com.anthropic.claudefordesktop"));
+
+  const afterAdd = addAiBundleId(aiWebsitesPath, "com.example.MyAiApp");
+  assert.ok(afterAdd.includes("com.example.MyAiApp"));
+  // Case-insensitive dedup
+  const afterDup = addAiBundleId(aiWebsitesPath, "com.example.myaiapp");
+  assert.equal(afterDup.length, afterAdd.length);
+
+  const afterRemove = removeAiBundleId(aiWebsitesPath, "com.example.myaiapp");
+  assert.ok(!afterRemove.includes("com.example.MyAiApp"));
+  assert.deepEqual(loadAiWebsites(aiWebsitesPath), ["chatgpt.com"]);
+});
+
+test("aiBlockService syncs macOS desktop app bundle IDs to LapsService and /aiblock addapp/removeapp/list work", async () => {
+  const tmpDir = createTempDir();
+  const aiWebsitesPath = path.join(tmpDir, "ai-websites.json");
+  const lapsStatePath = path.join(tmpDir, "laps-state.json");
+  const devicesPath = path.join(tmpDir, "devices.json");
+
+  const dm = createDeviceManagerService(devicesPath, "UDID-MAC");
+  dm.registerOrUpdate("UDID-MAC", { name: "MacBook Pro", model: "MacBookPro18,1" });
+
+  const fakeDeviceCommands = {
+    get deviceUUID() {
+      return dm.getActiveTargetUDID();
+    },
+    forDevice() {
+      return {
+        installProfile: async () => ({
+          commandUUID: "cmd-ok",
+          requestType: "InstallProfile" as const,
+          status: "Acknowledged" as const,
+        }),
+      } as unknown as DeviceCommands;
+    },
+  } as unknown as DeviceCommands;
+
+  const bus = new EventBus();
+  const lapsService = createLapsService(lapsStatePath, "secret-key", bus);
+  const service = createAiBlockService(fakeDeviceCommands, aiWebsitesPath, bus, dm, lapsService);
+  const cmd = createAiBlockCommand(service);
+
+  const addReply = await cmd.handler({
+    effectiveArgs: ["addapp", "com.custom.ai.desktop"],
+  } as unknown as CommandContext);
+  const addText = typeof addReply === "string" ? addReply : addReply.text;
+  assert.ok(addText.includes("com.custom.ai.desktop"));
+
+  const checkin = lapsService.handleCheckin("secret-key", {
+    serial: "C02TEST",
+    hostname: "MacBook-Pro",
+    adminUser: "sysadmin",
+    isTargetAdmin: false,
+    targetUser: "blamm01",
+    agentVersion: "1.0.0",
+  });
+  assert.ok(checkin.aiBlock?.bundleIds.includes("com.openai.chat"));
+  assert.ok(checkin.aiBlock?.bundleIds.includes("com.custom.ai.desktop"));
+  assert.ok(checkin.aiBlock?.websites.includes("chatgpt.com"));
+  assert.ok(checkin.aiBlock?.websites.includes("claude.ai"));
+
+  const listReply = await cmd.handler({
+    effectiveArgs: ["list"],
+  } as unknown as CommandContext);
+  const listText = typeof listReply === "string" ? listReply : listReply.text;
+  assert.ok(listText.includes("com.custom.ai.desktop"));
+
+  await cmd.handler({
+    effectiveArgs: ["removeapp", "com.custom.ai.desktop"],
+  } as unknown as CommandContext);
+  const checkinAfter = lapsService.handleCheckin("secret-key", {
+    serial: "C02TEST",
+    hostname: "MacBook-Pro",
+    adminUser: "sysadmin",
+    isTargetAdmin: false,
+    targetUser: "blamm01",
+    agentVersion: "1.0.0",
+  });
+  assert.ok(!checkinAfter.aiBlock?.bundleIds.includes("com.custom.ai.desktop"));
 });

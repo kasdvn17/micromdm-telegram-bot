@@ -54,6 +54,7 @@ export function createBlacklistService(
   const reinstallProfile = async (): Promise<void> => {
     const bundleIds = loadBlacklistBundleIds(blacklistFilePath);
     const websites = loadBlacklistWebsites(blacklistWebsitesFilePath);
+    lapsService?.setBlacklistWebsites(websites);
     const lapsSerial = lapsService?.getStatus().serialNumber;
 
     const allDevices = deviceManager ? deviceManager.listDevices() : [];
@@ -114,6 +115,9 @@ export function createBlacklistService(
 
     bus.publish({ type: "profile.installed", identifier: BLACKLIST_PROFILE_IDENTIFIER });
   };
+
+  // Đồng bộ blacklist websites ban đầu cho LAPS Agent (macOS /etc/hosts)
+  lapsService?.setBlacklistWebsites(loadBlacklistWebsites(blacklistWebsitesFilePath));
 
   return {
     async add(bundleId: string): Promise<void> {

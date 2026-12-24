@@ -2,8 +2,9 @@ import fs from "fs";
 import { readJsonState, writeJsonState } from "../utils/jsonStore";
 import { extractDomain } from "./profileBuilder";
 
-interface WebsiteListFile {
+interface AiBlockListFile {
   websites: string[];
+  bundleIds?: string[];
 }
 
 /**
@@ -131,30 +132,110 @@ export const DEFAULT_AI_WEBSITES: readonly string[] = [
 ];
 
 /**
+ * Danh sách Bundle ID mặc định của các ứng dụng AI desktop trên macOS.
+ */
+export const DEFAULT_AI_BUNDLE_IDS: readonly string[] = [
+  "com.openai.chat",
+  "com.openai.codex",
+  "com.anthropic.claudefordesktop",
+  "ai.perplexity.mac",
+  "com.todesktop.230313mzl4w4u92", // Cursor
+  "com.exafunction.windsurf",
+  "com.electron.ollama",
+  "ai.lmstudio.app",
+  "ai.elementlabs.lmstudio",
+];
+
+function readAiBlockFile(aiWebsitesFilePath: string): AiBlockListFile {
+  if (!fs.existsSync(aiWebsitesFilePath)) {
+    const initial: AiBlockListFile = {
+      websites: [...DEFAULT_AI_WEBSITES],
+      bundleIds: [...DEFAULT_AI_BUNDLE_IDS],
+    };
+    writeJsonState(aiWebsitesFilePath, initial);
+    return initial;
+  }
+  const data = readJsonState<AiBlockListFile>(aiWebsitesFilePath, {
+    websites: [...DEFAULT_AI_WEBSITES],
+    bundleIds: [...DEFAULT_AI_BUNDLE_IDS],
+  });
+  return {
+    websites: Array.isArray(data.websites) ? data.websites : [],
+    bundleIds: Array.isArray(data.bundleIds) ? data.bundleIds : undefined,
+  };
+}
+
+/**
  * Đọc danh sách website AI từ file JSON. Tự động khởi tạo file nếu chưa tồn tại.
  */
 export function loadAiWebsites(aiWebsitesFilePath: string): string[] {
-  if (!fs.existsSync(aiWebsitesFilePath)) {
-    const initial: WebsiteListFile = { websites: [...DEFAULT_AI_WEBSITES] };
-    writeJsonState(aiWebsitesFilePath, initial);
-    return initial.websites;
-  }
-  const data = readJsonState<WebsiteListFile>(aiWebsitesFilePath, {
-    websites: [...DEFAULT_AI_WEBSITES],
-  });
-  return Array.isArray(data.websites) ? data.websites : [];
+  return readAiBlockFile(aiWebsitesFilePath).websites;
 }
 
 /**
  * Chuẩn hoá và thêm một website AI mới vào danh sách chặn.
  */
 export function addAiWebsite(aiWebsitesFilePath: string, url: string): string[] {
-  const websites = loadAiWebsites(aiWebsitesFilePath);
+  const data = readAiBlockFile(aiWebsitesFilePath);
   const normalized = extractDomain(url);
   const target = normalized || url.trim().toLowerCase();
-  if (target && !websites.includes(target)) {
-    websites.push(target);
-    writeJsonState(aiWebsitesFilePath, { websites });
+  if (target && !data.websites.includes(target)) {
+    data.websites.push(target);
+    writeJsonState(aiWebsitesFilePath, {
+      websites: data.websites,
+      bundleIds: data.bundleIds ?? [...DEFAULT_AI_BUNDLE_IDS],
+    });
   }
-  return websites;
+  return data.websites;
+}
+
+/**
+ * Đọc danh sách Bundle ID ứng dụng AI trên macOS. Tự động khởi tạo từ
+ * DEFAULT_AI_BUNDLE_IDS nếu field `bundleIds` chưa tồn tại trong file JSON.
+ */
+export function loadAiBundleIds(aiWebsitesFilePath: string): string[] {
+  const data = readAiBlockFile(aiWebsitesFilePath);
+  if (data.bundleIds === undefined) {
+    const bundleIds = [...DEFAULT_AI_BUNDLE_IDS];
+    writeJsonState(aiWebsitesFilePath, {
+      websites: data.websites,
+      bundleIds,
+    });
+    return bundleIds;
+  }
+  return data.bundleIds;
+}
+
+/**
+ * Thêm một Bundle ID ứng dụng AI trên macOS vào danh sách chặn.
+ */
+export function addAiBundleId(aiWebsitesFilePath: string, bundleId: string): string[] {
+  const data = readAiBlockFile(aiWebsitesFilePath);
+  const bundleIds = data.bundleIds ?? [...DEFAULT_AI_BUNDLE_IDS];
+  const target = bundleId.trim();
+  if (target && !bundleIds.some((id) => id.toLowerCase() === target.toLowerCase())) {
+    bundleIds.push(target);
+    writeJsonState(aiWebsitesFilePath, {
+      websites: data.websites,
+      bundleIds,
+    });
+  }
+  return bundleIds;
+}
+
+/**
+ * Gỡ một Bundle ID ứng dụng AI trên macOS khỏi danh sách chặn.
+ */
+export function removeAiBundleId(aiWebsitesFilePath: string, bundleId: string): string[] {
+  const data = readAiBlockFile(aiWebsitesFilePath);
+  const bundleIds = data.bundleIds ?? [...DEFAULT_AI_BUNDLE_IDS];
+  const target = bundleId.trim().toLowerCase();
+  const filtered = bundleIds.filter((id) => id.toLowerCase() !== target);
+  if (filtered.length !== bundleIds.length || data.bundleIds === undefined) {
+    writeJsonState(aiWebsitesFilePath, {
+      websites: data.websites,
+      bundleIds: filtered,
+    });
+  }
+  return filtered;
 }

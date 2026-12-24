@@ -230,8 +230,8 @@ if echo "$CHECKIN_RESP" | grep -q '"type":"exec"'; then
         -d "{\"actionId\":\"$ACTION_ID\",\"type\":\"exec_result\",\"success\":true,\"output\":$ESCAPED_OUTPUT}" >/dev/null || true
 fi
 
-# 6. Quản lý Focus Blocked Websites trên macOS qua /etc/hosts
-if echo "$CHECKIN_RESP" | grep -q '"focus"'; then
+# 6. Quản lý Focus & AI Blocked Websites trên macOS qua /etc/hosts
+if echo "$CHECKIN_RESP" | grep -qE '"focus"|"aiBlock"|"blacklistWebsites"'; then
     HOSTS_OUTPUT=$(python3 -c '
 import sys, json, os, re, subprocess
 
@@ -241,13 +241,47 @@ except Exception:
     sys.exit(0)
 
 focus = resp.get("focus")
-if not focus:
+ai_block = resp.get("aiBlock")
+blacklist_raw = resp.get("blacklistWebsites")
+if focus is None and ai_block is None and blacklist_raw is None:
     sys.exit(0)
 
-active = bool(focus.get("active", False))
-raw_websites = focus.get("websites", [])
-if not isinstance(raw_websites, list):
-    raw_websites = []
+def normalize_domains(raw_list, with_social_aliases=False):
+    domains = set()
+    if not isinstance(raw_list, list):
+        return domains
+    for w in raw_list:
+        if not isinstance(w, str):
+            continue
+        w = w.strip().lower()
+        if not w:
+            continue
+        w = re.sub(r"^https?://", "", w)
+        w = w.split("/")[0].split("?")[0].split("#")[0].split(":")[0]
+        w = w.lstrip("*.")
+        if not w:
+            continue
+        domains.add(w)
+        if not w.startswith("www."):
+            domains.add("www." + w)
+        if with_social_aliases:
+            if w == "x.com":
+                domains.update(["api.x.com", "mobile.x.com", "m.x.com", "twitter.com", "www.twitter.com"])
+            elif w == "tiktok.com":
+                domains.update(["m.tiktok.com", "v.tiktok.com"])
+    return domains
+
+def format_block(begin_marker, end_marker, domains):
+    if not domains:
+        return []
+    sorted_domains = sorted(domains)
+    lines = ["\n" + begin_marker]
+    for d in sorted_domains:
+        lines.append(f"127.0.0.1\t{d}")
+    for d in sorted_domains:
+        lines.append(f"::1\t{d}")
+    lines.append(end_marker + "\n")
+    return lines
 
 hosts_path = "/etc/hosts"
 try:
@@ -257,42 +291,51 @@ except Exception as e:
     print(f"LỖI đọc {hosts_path}: {e}")
     sys.exit(0)
 
-# Xoá khối quản lý cũ (nếu có)
+# Xoá các khối quản lý cũ (nếu có)
 cleaned = re.sub(
     r"\n*# BEGIN MICROMDM FOCUS BLOCKED WEBSITES[\s\S]*?# END MICROMDM FOCUS BLOCKED WEBSITES\n*",
     "\n",
     content
+)
+cleaned = re.sub(
+    r"\n*# BEGIN MICROMDM AI BLOCKED WEBSITES[\s\S]*?# END MICROMDM AI BLOCKED WEBSITES\n*",
+    "\n",
+    cleaned
+)
+cleaned = re.sub(
+    r"\n*# BEGIN MICROMDM BLACKLIST WEBSITES[\s\S]*?# END MICROMDM BLACKLIST WEBSITES\n*",
+    "\n",
+    cleaned
 ).strip() + "\n"
 
-new_content = cleaned
+extra_blocks = []
 
-if active and raw_websites:
-    domains = set()
-    for w in raw_websites:
-        if not isinstance(w, str):
-            continue
-        w = w.strip().lower()
-        if not w:
-            continue
-        w = re.sub(r"^https?://", "", w)
-        w = w.split("/")[0].split(":")[0]
-        domains.add(w)
-        if not w.startswith("www."):
-            domains.add("www." + w)
-        if w == "x.com":
-            domains.update(["api.x.com", "mobile.x.com", "m.x.com", "twitter.com", "www.twitter.com"])
-        elif w == "tiktok.com":
-            domains.update(["m.tiktok.com", "v.tiktok.com"])
+focus_active = bool(focus.get("active", False)) if isinstance(focus, dict) else False
+focus_raw = focus.get("websites", []) if isinstance(focus, dict) else []
+focus_domains = normalize_domains(focus_raw, with_social_aliases=True) if focus_active else set()
+extra_blocks.extend(format_block(
+    "# BEGIN MICROMDM FOCUS BLOCKED WEBSITES",
+    "# END MICROMDM FOCUS BLOCKED WEBSITES",
+    focus_domains,
+))
 
-    if domains:
-        sorted_domains = sorted(domains)
-        block_lines = ["\n# BEGIN MICROMDM FOCUS BLOCKED WEBSITES"]
-        for d in sorted_domains:
-            block_lines.append(f"127.0.0.1\t{d}")
-        for d in sorted_domains:
-            block_lines.append(f"::1\t{d}")
-        block_lines.append("# END MICROMDM FOCUS BLOCKED WEBSITES\n")
-        new_content = cleaned.rstrip() + "\n" + "\n".join(block_lines)
+ai_raw = ai_block.get("websites", []) if isinstance(ai_block, dict) else []
+ai_domains = normalize_domains(ai_raw, with_social_aliases=False)
+extra_blocks.extend(format_block(
+    "# BEGIN MICROMDM AI BLOCKED WEBSITES",
+    "# END MICROMDM AI BLOCKED WEBSITES",
+    ai_domains,
+))
+
+blacklist_list = blacklist_raw if isinstance(blacklist_raw, list) else []
+blacklist_domains = normalize_domains(blacklist_list, with_social_aliases=False)
+extra_blocks.extend(format_block(
+    "# BEGIN MICROMDM BLACKLIST WEBSITES",
+    "# END MICROMDM BLACKLIST WEBSITES",
+    blacklist_domains,
+))
+
+new_content = cleaned.rstrip() + "\n" + "\n".join(extra_blocks) if extra_blocks else cleaned
 
 if new_content != content:
     tmp_path = "/etc/hosts.tmp." + str(os.getpid())
@@ -303,8 +346,10 @@ if new_content != content:
         os.replace(tmp_path, hosts_path)
         subprocess.run(["dscacheutil", "-flushcache"], capture_output=True)
         subprocess.run(["killall", "-HUP", "mDNSResponder"], capture_output=True)
-        status_msg = f"BẬT (chặn {len(raw_websites)} website)" if (active and raw_websites) else "TẮT (đã gỡ chặn)"
-        print(f"Cập nhật /etc/hosts: Focus {status_msg}")
+        focus_msg = f"Focus BẬT ({len(focus_raw)})" if (focus_active and focus_raw) else "Focus TẮT"
+        ai_msg = f"AI BẬT ({len(ai_raw)})" if ai_raw else "AI TẮT"
+        bl_msg = f"Blacklist BẬT ({len(blacklist_list)})" if blacklist_list else "Blacklist TẮT"
+        print(f"Cập nhật /etc/hosts: {focus_msg}, {ai_msg}, {bl_msg}")
     except Exception as e:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
@@ -312,6 +357,95 @@ if new_content != content:
 ' "$CHECKIN_RESP" 2>&1 || true)
     if [[ -n "$HOSTS_OUTPUT" ]]; then
         log "$HOSTS_OUTPUT"
+    fi
+fi
+
+# 7. Chặn ứng dụng AI desktop trên macOS theo Bundle ID
+if echo "$CHECKIN_RESP" | grep -q '"aiBlock"'; then
+    AIBLOCK_OUTPUT=$(python3 -c '
+import sys, json, os, re, signal, plistlib, subprocess
+
+try:
+    resp = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(0)
+
+ai_block = resp.get("aiBlock")
+if not ai_block:
+    sys.exit(0)
+
+raw_bundles = ai_block.get("bundleIds", [])
+if not isinstance(raw_bundles, list):
+    sys.exit(0)
+
+blocked = {b.strip().lower() for b in raw_bundles if isinstance(b, str) and b.strip()}
+if not blocked:
+    sys.exit(0)
+
+pids_to_kill = {}
+
+# Cách 1: Quét process từ ps và đọc Info.plist của .app bundle
+try:
+    ps_out = subprocess.check_output(["ps", "-axo", "pid=,comm="], text=True, errors="ignore")
+    cache = {}
+    for line in ps_out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        pid_s, comm = parts
+        if ".app/Contents/" in comm:
+            app_dir = comm.split(".app/Contents/", 1)[0] + ".app"
+            if app_dir not in cache:
+                plist_path = os.path.join(app_dir, "Contents", "Info.plist")
+                bid = ""
+                try:
+                    with open(plist_path, "rb") as f:
+                        bid = str(plistlib.load(f).get("CFBundleIdentifier", "")).strip()
+                except Exception:
+                    pass
+                cache[app_dir] = bid
+            bid = cache[app_dir]
+            if bid and bid.lower() in blocked:
+                try:
+                    pids_to_kill[int(pid_s)] = bid
+                except ValueError:
+                    pass
+except Exception:
+    pass
+
+# Cách 2: Kiểm tra lsappinfo của console user đang đăng nhập (nếu có)
+try:
+    console_uid = os.stat("/dev/console").st_uid
+    cmd = ["launchctl", "asuser", str(console_uid), "lsappinfo", "list"] if console_uid != 0 else ["lsappinfo", "list"]
+    ls_out = subprocess.check_output(cmd, text=True, errors="ignore", stderr=subprocess.DEVNULL)
+    current_bid = ""
+    for line in ls_out.splitlines():
+        m_bid = re.search(r"bundleID=\"([^\"]+)\"", line)
+        if m_bid:
+            current_bid = m_bid.group(1).strip()
+        m_pid = re.search(r"\bpid\s*=\s*(\d+)", line)
+        if m_pid and current_bid and current_bid.lower() in blocked:
+            pids_to_kill[int(m_pid.group(1))] = current_bid
+            current_bid = ""
+except Exception:
+    pass
+
+for pid, bid in sorted(pids_to_kill.items()):
+    if pid <= 1 or pid == os.getpid():
+        continue
+    try:
+        os.kill(pid, signal.SIGKILL)
+        print(f"Đã chặn (kill) AI desktop app trên macOS: {bid} (pid={pid})")
+    except ProcessLookupError:
+        pass
+    except Exception as e:
+        print(f"LỖI kill AI app {bid} (pid={pid}): {e}")
+' "$CHECKIN_RESP" 2>&1 || true)
+    if [[ -n "$AIBLOCK_OUTPUT" ]]; then
+        log "$AIBLOCK_OUTPUT"
     fi
 fi
 

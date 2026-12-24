@@ -20,6 +20,10 @@ export interface LapsServiceApi {
   cancelPendingAction(): Promise<boolean>;
   setFocusState(active: boolean, websites: string[]): void;
   getFocusState(): { active: boolean; websites: string[] };
+  setAiBlockState(bundleIds: string[], websites: string[]): void;
+  getAiBlockState(): { bundleIds: string[]; websites: string[] };
+  setBlacklistWebsites(websites: string[]): void;
+  getBlacklistWebsites(): string[];
   getStatus(): LapsState;
   getPassword(): { adminUser: string; password?: string; lastRotatedAt?: string };
 }
@@ -98,6 +102,11 @@ export function createLapsService(
           active: false,
           websites: [],
         },
+        aiBlock: {
+          bundleIds: state.aiBlockState?.bundleIds ?? [],
+          websites: state.aiBlockState?.websites ?? [],
+        },
+        blacklistWebsites: state.blacklistWebsites ?? [],
       };
     },
 
@@ -246,6 +255,41 @@ export function createLapsService(
     getFocusState(): { active: boolean; websites: string[] } {
       const state = loadState();
       return state.focusState ?? { active: false, websites: [] };
+    },
+
+    setAiBlockState(bundleIds: string[], websites: string[]): void {
+      const state = loadState();
+      state.aiBlockState = {
+        bundleIds: Array.isArray(bundleIds) ? [...bundleIds] : [],
+        websites: Array.isArray(websites) ? [...websites] : [],
+      };
+      saveState(state);
+      getLogger().info("[lapsService] Đã cập nhật aiBlockState cho agent", {
+        bundleIdCount: state.aiBlockState.bundleIds.length,
+        websiteCount: state.aiBlockState.websites.length,
+      });
+    },
+
+    getAiBlockState(): { bundleIds: string[]; websites: string[] } {
+      const state = loadState();
+      return {
+        bundleIds: state.aiBlockState?.bundleIds ?? [],
+        websites: state.aiBlockState?.websites ?? [],
+      };
+    },
+
+    setBlacklistWebsites(websites: string[]): void {
+      const state = loadState();
+      state.blacklistWebsites = Array.isArray(websites) ? [...websites] : [];
+      saveState(state);
+      getLogger().info("[lapsService] Đã cập nhật blacklistWebsites cho agent", {
+        websiteCount: state.blacklistWebsites.length,
+      });
+    },
+
+    getBlacklistWebsites(): string[] {
+      const state = loadState();
+      return state.blacklistWebsites ?? [];
     },
 
     getStatus(): LapsState {

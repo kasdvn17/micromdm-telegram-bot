@@ -20,6 +20,11 @@ export interface AgentFocusState {
   websites: string[];
 }
 
+export interface AgentAiBlockState {
+  bundleIds: string[];
+  websites: string[];
+}
+
 export interface LapsState {
   adminUser: string;
   currentPassword?: string;
@@ -32,6 +37,8 @@ export interface LapsState {
   demotedAt?: string;
   pendingAction?: LapsPendingAction | null;
   focusState?: AgentFocusState;
+  aiBlockState?: AgentAiBlockState;
+  blacklistWebsites?: string[];
   history?: LapsHistoryEntry[];
 }
 
@@ -51,6 +58,8 @@ export interface AgentCheckinResponse {
   action?: LapsPendingAction | null;
   serverTime: string;
   focus?: AgentFocusState;
+  aiBlock?: AgentAiBlockState;
+  blacklistWebsites?: string[];
 }
 
 export interface AgentReportPayload {

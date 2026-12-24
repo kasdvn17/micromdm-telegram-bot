@@ -10,14 +10,28 @@ export function createAiBlockCommand(aiBlockService: AiBlockServiceApi): Command
       const [sub, value] = ctx.effectiveArgs;
       switch (sub) {
         case "list": {
-          const websites = await aiBlockService.listWebsites();
+          const [websites, bundleIds] = await Promise.all([
+            aiBlockService.listWebsites(),
+            aiBlockService.listBundleIds(),
+          ]);
+          const parts: string[] = [];
           if (websites.length === 0) {
-            return "📋 Danh sách web AI đang trống.";
+            parts.push("📋 Danh sách web AI đang trống.");
+          } else {
+            parts.push(
+              `🤖 Danh sách web AI luôn bị chặn (${websites.length} domain):\n` +
+                websites.map((w) => `- ${w}`).join("\n")
+            );
           }
-          return (
-            `🤖 Danh sách web AI luôn bị chặn (${websites.length} domain):\n` +
-            websites.map((w) => `- ${w}`).join("\n")
-          );
+          if (bundleIds.length === 0) {
+            parts.push("💻 Danh sách app AI macOS (Bundle ID) đang trống.");
+          } else {
+            parts.push(
+              `💻 Danh sách app AI macOS luôn bị chặn (${bundleIds.length} bundle ID):\n` +
+                bundleIds.map((b) => `- ${b}`).join("\n")
+            );
+          }
+          return parts.join("\n\n");
         }
         case "add": {
           if (!value) throw new ValidationError("Cú pháp: /aiblock add <website>");
@@ -25,6 +39,22 @@ export function createAiBlockCommand(aiBlockService: AiBlockServiceApi): Command
           return (
             `🚫 Đã thêm "${value}" vào danh sách chặn web AI và đẩy profile xuống thiết bị ` +
             `(${result.succeeded}/${result.total} thành công).`
+          );
+        }
+        case "addapp": {
+          if (!value) throw new ValidationError("Cú pháp: /aiblock addapp <bundleId>");
+          const result = await aiBlockService.addBundleId(value);
+          return (
+            `🚫💻 Đã thêm "${value}" vào danh sách chặn app AI trên macOS và đồng bộ ` +
+            `(${result.succeeded}/${result.total} thiết bị profile thành công).`
+          );
+        }
+        case "removeapp": {
+          if (!value) throw new ValidationError("Cú pháp: /aiblock removeapp <bundleId>");
+          const result = await aiBlockService.removeBundleId(value);
+          return (
+            `✅💻 Đã gỡ "${value}" khỏi danh sách chặn app AI trên macOS và đồng bộ ` +
+            `(${result.succeeded}/${result.total} thiết bị profile thành công).`
           );
         }
         case "sync": {
@@ -36,7 +66,9 @@ export function createAiBlockCommand(aiBlockService: AiBlockServiceApi): Command
           );
         }
         default:
-          throw new ValidationError("Cú pháp: /aiblock list|add <website>|sync");
+          throw new ValidationError(
+            "Cú pháp: /aiblock list|add <website>|addapp <bundleId>|removeapp <bundleId>|sync"
+          );
       }
     },
   };

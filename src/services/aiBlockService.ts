@@ -4,7 +4,13 @@ import {
   buildIosWebFilterProfile,
   buildMacOsFocusProfile,
 } from "../profiles/profileBuilder";
-import { addAiWebsite, loadAiWebsites } from "../profiles/aiWebsites";
+import {
+  addAiBundleId,
+  addAiWebsite,
+  loadAiBundleIds,
+  loadAiWebsites,
+  removeAiBundleId,
+} from "../profiles/aiWebsites";
 import { EventBus } from "../events/eventBus";
 import { DeviceManagerServiceApi, isMacDevice } from "./deviceManagerService";
 import { LapsServiceApi } from "./lapsService";
@@ -25,6 +31,12 @@ export interface AiBlockServiceApi {
   addWebsite(url: string): Promise<AiBlockSyncResult>;
   /** Liệt kê danh sách các website AI đang bị chặn. */
   listWebsites(): Promise<string[]>;
+  /** Thêm một Bundle ID ứng dụng AI trên macOS vào danh sách chặn và đồng bộ ngay. */
+  addBundleId(bundleId: string): Promise<AiBlockSyncResult>;
+  /** Gỡ một Bundle ID ứng dụng AI trên macOS khỏi danh sách chặn và đồng bộ ngay. */
+  removeBundleId(bundleId: string): Promise<AiBlockSyncResult>;
+  /** Liệt kê danh sách Bundle ID ứng dụng AI đang bị chặn trên macOS. */
+  listBundleIds(): Promise<string[]>;
 }
 
 const AI_BLOCK_DISPLAY_NAME = "AI Websites Block";
@@ -78,8 +90,17 @@ export function createAiBlockService(
     return { isMac, payload };
   };
 
+  const syncMacAiBlockState = (websites: string[]): string[] => {
+    const bundleIds = loadAiBundleIds(aiWebsitesFilePath);
+    if (typeof lapsService?.setAiBlockState === "function") {
+      lapsService.setAiBlockState(bundleIds, websites);
+    }
+    return bundleIds;
+  };
+
   const syncAllDevices = async (): Promise<AiBlockSyncResult> => {
     const websites = loadAiWebsites(aiWebsitesFilePath);
+    syncMacAiBlockState(websites);
     if (websites.length === 0) {
       return { total: 0, succeeded: 0, failed: 0 };
     }
@@ -129,6 +150,7 @@ export function createAiBlockService(
 
     async installOnDevice(deviceUUID: string): Promise<void> {
       const websites = loadAiWebsites(aiWebsitesFilePath);
+      syncMacAiBlockState(websites);
       if (websites.length === 0) return;
 
       const matched = deviceManager
@@ -160,6 +182,20 @@ export function createAiBlockService(
 
     async listWebsites(): Promise<string[]> {
       return loadAiWebsites(aiWebsitesFilePath);
+    },
+
+    async addBundleId(bundleId: string): Promise<AiBlockSyncResult> {
+      addAiBundleId(aiWebsitesFilePath, bundleId);
+      return syncAllDevices();
+    },
+
+    async removeBundleId(bundleId: string): Promise<AiBlockSyncResult> {
+      removeAiBundleId(aiWebsitesFilePath, bundleId);
+      return syncAllDevices();
+    },
+
+    async listBundleIds(): Promise<string[]> {
+      return loadAiBundleIds(aiWebsitesFilePath);
     },
   };
 }
