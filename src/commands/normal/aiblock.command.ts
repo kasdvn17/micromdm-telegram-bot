@@ -65,9 +65,17 @@ export function createAiBlockCommand(aiBlockService: AiBlockServiceApi): Command
             (result.failed > 0 ? `, ${result.failed} lỗi (máy có thể đang offline).` : ".")
           );
         }
+        case "disable": {
+          const result = await aiBlockService.disable();
+          return (
+            `🔓 Đã tắt AI block (gỡ profile và xóa state trên agent): ` +
+            `${result.succeeded}/${result.total} thiết bị thành công` +
+            (result.failed > 0 ? `, ${result.failed} lỗi (máy có thể đang offline).` : ".")
+          );
+        }
         default:
           throw new ValidationError(
-            "Cú pháp: /aiblock list|add <website>|addapp <bundleId>|removeapp <bundleId>|sync"
+            "Cú pháp: /aiblock list|add <website>|addapp <bundleId>|removeapp <bundleId>|sync|disable"
           );
       }
     },

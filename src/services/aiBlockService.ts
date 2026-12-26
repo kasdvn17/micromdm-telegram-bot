@@ -24,7 +24,10 @@ export interface AiBlockSyncResult {
 
 export interface AiBlockServiceApi {
   /** Cài/cập nhật profile chặn web AI xuống TẤT CẢ thiết bị (iOS + macOS). */
+  /** Đồng bộ lại profile chặn web AI cho tất cả thiết bị. */
   syncAllDevices(): Promise<AiBlockSyncResult>;
+  /** Gỡ profile chặn web AI khỏi tất cả thiết bị và tắt chặn trên macOS agent. */
+  disable(): Promise<AiBlockSyncResult>;
   /** Cài profile chặn web AI cho một thiết bị cụ thể (vd khi enroll mới). */
   installOnDevice(deviceUUID: string): Promise<void>;
   /** Thêm một website AI vào danh sách và đẩy profile xuống tất cả thiết bị ngay. */
@@ -56,6 +59,7 @@ export function createAiBlockService(
 ): AiBlockServiceApi {
   const getDeviceCmd = (udid: string): {
     installProfile(payload: string, expectedIdentifier?: string): Promise<unknown>;
+    removeProfile(identifier: string): Promise<unknown>;
   } => {
     if (typeof deviceCommands.forDevice === "function") {
       return deviceCommands.forDevice(udid);
@@ -147,6 +151,42 @@ export function createAiBlockService(
 
   return {
     syncAllDevices,
+
+    async disable(): Promise<AiBlockSyncResult> {
+      if (typeof lapsService?.setAiBlockState === "function") {
+        lapsService.setAiBlockState([], []);
+      }
+
+      const allDevices = deviceManager ? deviceManager.listDevices() : [];
+      const targetDevices =
+        allDevices.length > 0
+          ? allDevices
+          : [{ udid: deviceCommands.deviceUUID || "default", name: "Default" }];
+
+      let succeeded = 0;
+      let failed = 0;
+
+      for (const dev of targetDevices) {
+        const cmd = getDeviceCmd(dev.udid);
+        try {
+          getLogger().info("[aiBlockService] Đang gỡ profile chặn web AI khỏi thiết bị", {
+            udid: dev.udid,
+            name: dev.name,
+          });
+          await cmd.removeProfile(AI_BLOCK_PROFILE_IDENTIFIER);
+          succeeded += 1;
+        } catch (err) {
+          failed += 1;
+          getLogger().warn("[aiBlockService] Không thể gỡ profile chặn web AI trên thiết bị", {
+            udid: dev.udid,
+            name: dev.name,
+            error: (err as Error).message,
+          });
+        }
+      }
+
+      return { total: targetDevices.length, succeeded, failed };
+    },
 
     async installOnDevice(deviceUUID: string): Promise<void> {
       const websites = loadAiWebsites(aiWebsitesFilePath);
