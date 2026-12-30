@@ -1,6 +1,8 @@
 import TelegramBot from "node-telegram-bot-api";
-import { DeviceManagerServiceApi } from "../services/deviceManagerService";
+import { DeviceManagerServiceApi, isMacDevice } from "../services/deviceManagerService";
+import { LapsServiceApi } from "../services/lapsService";
 import { MicroMdmClient } from "../micromdm/client";
+import { BOT_MANAGED_PROFILE_IDENTIFIERS } from "../profiles/profileBuilder";
 import { buildDeviceListReply } from "../commands/normal/device.command";
 import { getLogger } from "../utils/logger";
 
@@ -9,7 +11,8 @@ export function attachDeviceInteraction(
   deviceManager: DeviceManagerServiceApi,
   client: MicroMdmClient | undefined,
   authorizedUsername: string,
-  authorizedTelegramUserId?: number
+  authorizedTelegramUserId?: number,
+  lapsService?: LapsServiceApi
 ): void {
   const authorized = authorizedUsername.toLocaleLowerCase().replace(/^@/, "");
 
@@ -42,6 +45,33 @@ export function attachDeviceInteraction(
           const dev = deviceManager.setTarget(udid);
           await bot.answerCallbackQuery(query.id, {
             text: `🎯 Đã chuyển target sang ${dev.name}`,
+          });
+        } else if (action === "unblock_target") {
+          if (!client) {
+            throw new Error("Chưa cấu hình MicroMDM client.");
+          }
+          const targetUdid = deviceManager.getTargetUDID();
+          const targetDev = deviceManager.listDevices().find(
+            (d) => d.udid.toLowerCase() === targetUdid.toLowerCase()
+          );
+          const targetName = targetDev?.name ?? targetUdid;
+
+          const results = await Promise.allSettled(
+            BOT_MANAGED_PROFILE_IDENTIFIERS.map((identifier) =>
+              client.removeProfile(targetUdid, identifier)
+            )
+          );
+          const succeeded = results.filter((r) => r.status === "fulfilled").length;
+
+          if (lapsService && targetDev && isMacDevice(targetDev)) {
+            lapsService.setFocusState(false, []);
+            lapsService.setAiBlockState([], []);
+            lapsService.setBlacklistWebsites([]);
+          }
+
+          await bot.answerCallbackQuery(query.id, {
+            text: `🔓 Đã tắt block enforce trên ${targetName} (${succeeded}/${BOT_MANAGED_PROFILE_IDENTIFIERS.length} profile)`,
+            show_alert: true,
           });
         } else if (action === "sync") {
           await bot.answerCallbackQuery(query.id, { text: "🔄 Đang đồng bộ với MicroMDM..." });

@@ -81,6 +81,10 @@ export function buildDeviceListReply(
   });
 
   keyboard.push([
+    { text: "🔓 Tắt block enforce (Target)", callback_data: "dev:unblock_target" },
+  ]);
+
+  keyboard.push([
     { text: "🔄 Đồng bộ MicroMDM", callback_data: "dev:sync" },
     { text: "♻️ Làm mới", callback_data: "dev:refresh" },
   ]);

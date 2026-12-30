@@ -372,7 +372,8 @@ async function main(): Promise<void> {
     deviceManager,
     microMdmClient,
     config.secrets.authorizedTelegramUsername,
-    config.secrets.authorizedTelegramUserId
+    config.secrets.authorizedTelegramUserId,
+    lapsService
   );
 
   bot.on("message", (msg) => {
